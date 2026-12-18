@@ -17,9 +17,9 @@ ROOT_DIR = Path(__file__).resolve().parent
 # Define directories
 
 DATA_DIR = ROOT_DIR / "Observations"
-AUX_DIR  = ROOT_DIR / "Auxiliary"
+RED_DIR  = ROOT_DIR / "Reductions"
 
-for directory in [DATA_DIR, AUX_DIR]:
+for directory in [DATA_DIR, RED_DIR]:
     directory.mkdir(parents=True, exist_ok=True)
 
     
