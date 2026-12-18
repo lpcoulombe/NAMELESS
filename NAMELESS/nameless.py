@@ -15,6 +15,7 @@ from astropy.io import fits
 from scipy import interpolate
 from scipy.signal import correlate
 from scipy.ndimage import median_filter
+from scipy.ndimage import vectorized_filter
 from scipy import stats
 import pickle
 
@@ -164,11 +165,12 @@ class nameless(object):
 
         # running stage 1 steps of the jwst pipeline
         if run_s1:                
-            run_jwst.run_stage1(self,s1_settings)
+            run_jwst.run_stage1(self,s1_settings,prep_settings,cst_settings)
+            #TODO: Ideally, if we run badpix and CR at the group level, i'd like not to rerun them at the integration level
         
         # running stage 2 steps of the jwst pipeline
         if run_s2:            
-            run_jwst.run_stage2(self,s2_settings)
+            run_jwst.run_stage2(self,s2_settings,s1_settings)
         
         # producing a few outputs to prepare for the NAMELESS custom data reduction steps 
         if run_prep:
@@ -190,7 +192,7 @@ class nameless(object):
                     
                     # creating a DQ mask, where all DQ flags of 0 are considered valid counts
                     self.dq_mask = np.zeros(self.dq_s2.shape)
-                    self.dq_mask[np.where(self.dq_s2>0)] = 1
+                    self.dq_mask[self.dq_s2!=0] = 1
                 
             # bad pixel correction
             if cst_settings['badpixcorr']:
@@ -202,8 +204,13 @@ class nameless(object):
             # background subtraction
             if cst_settings['bg_corr']:
                 if not cst_settings['badpixcorr']:
-                    # if we start directly at background subtraction
-                    self.data_cst, self.err_cst, self.dq_cst, self.t_int, pwcpos = self.collate(self.cst_dir,'badpixcorr')
+                    
+                    if s1_settings['group_oneoverf']:
+                        self.data_cst, self.err_cst, self.dq_cst, self.t_int, pwcpos = self.collate(self.s2_red_dir,'sourcetypestep')
+                    
+                    else:
+                        # if we start directly at background subtraction
+                        self.data_cst, self.err_cst, self.dq_cst, self.t_int, pwcpos = self.collate(self.cst_dir,'badpixcorr')
                     
                     # creating a DQ mask, where all DQ flags of 0 are considered valid counts
                     self.dq_mask = np.zeros(self.dq_cst.shape)
@@ -240,8 +247,9 @@ class nameless(object):
                     self.dq_mask[np.where(self.dq_cst>0)] = 1
                 
                 self.oneoverf(cst_settings)
+            
                 
-                self.saveclean()
+            self.saveclean()
             
         # running the spectral extraction step and saving the light curves
         if run_ext:
@@ -403,9 +411,14 @@ class nameless(object):
         np.savetxt(self.prep_dir+'/wave_solution_order2.txt',self.wave_o2)
     
     
-    def get_trace_pos(self,settings): #method='CCF',sampfac=100,nknots1=11,nknots2=7,plotting=True,dpi=300):
+    def get_trace_pos(self,settings,med_stack=None,stage='prep'): #method='CCF',sampfac=100,nknots1=11,nknots2=7,plotting=True,dpi=300):
         
         method = settings['trace_method']
+        
+        if stage=='prep':
+            direc = self.prep_dir
+        elif stage=='s1':
+            direc = self.s1_red_dir
         
         # simply using the values returned by pastasoss for the trace positions
         if method=='pastasoss':
@@ -446,13 +459,16 @@ class nameless(object):
             y_o1 = np.zeros(self.wave_o1.size)
             y_cc = np.linspace(-len(mod_col_fine),len(mod_col_fine),2*len(mod_col_fine)-1)/sampfac
             
+            if med_stack is None:
+                med_stack = self.medstack_s2
+            
             # computing maximum of cross correlation function for each column of order 1
             for i,x in enumerate(self.pasta_trace1[0]):
-                data_col      = np.copy(self.medstack_s2[:,int(x)])
+                data_col      = np.copy(med_stack[:,int(x)])
                 
                 # let's set everything that's >30 pixels away from the pastasoss guess to 0
-                data_col[0:int(self.pasta_trace1[1,i]-30)]  = np.nanmedian(self.medstack_s2[:,int(x)])
-                data_col[int(self.pasta_trace1[1,i]+30):-1] = np.nanmedian(self.medstack_s2[:,int(x)])
+                data_col[0:int(self.pasta_trace1[1,i]-30)]  = np.nanmedian(med_stack[:,int(x)])
+                data_col[int(self.pasta_trace1[1,i]+30):-1] = np.nanmedian(med_stack[:,int(x)])
                 
                 int_data = interpolate.interp1d(y[~np.isnan(data_col)],data_col[~np.isnan(data_col)],
                                                 kind='cubic',fill_value='extrapolate')
@@ -478,10 +494,10 @@ class nameless(object):
             y_o2 = np.zeros(self.wave_o2.size)
             
             for i,x in enumerate(x_o2):
-                data_col = np.copy(self.medstack_s2[:,int(x)])
+                data_col = np.copy(med_stack[:,int(x)])
                 
-                data_col[0:int(self.pasta_trace2[1,i]-30)]  = np.nanmedian(self.medstack_s2[:,int(x)])
-                data_col[int(self.pasta_trace2[1,i]+30):-1] = np.nanmedian(self.medstack_s2[:,int(x)])
+                data_col[0:int(self.pasta_trace2[1,i]-30)]  = np.nanmedian(med_stack[:,int(x)])
+                data_col[int(self.pasta_trace2[1,i]+30):-1] = np.nanmedian(med_stack[:,int(x)])
                 
                 data_col[-5:] = np.nanmedian(data_col)
                 
@@ -507,8 +523,8 @@ class nameless(object):
             self.trace1 = np.array([x_o1,y_o1_smooth])
             self.trace2 = np.array([x_o2,y_o2_smooth])
             
-            np.savetxt(self.prep_dir+'/trace_position_order1.txt',self.trace1)
-            np.savetxt(self.prep_dir+'/trace_position_order2.txt',self.trace2)
+            np.savetxt(direc+'/trace_position_order1.txt',self.trace1)
+            np.savetxt(direc+'/trace_position_order2.txt',self.trace2)
             
             SP.close()
             ST.close()
@@ -522,14 +538,14 @@ class nameless(object):
         if settings['plotting']:
             fig, ax = plt.subplots(1,1,figsize=(8,6))
 
-            ax.imshow(self.medstack_s2,aspect='auto',vmin=0.,vmax=np.nanmax(self.medstack_s2/10))
+            ax.imshow(med_stack,aspect='auto',vmin=0.,vmax=np.nanmax(med_stack/10))
             
             ax.plot(self.pasta_trace1[0],y_o1,'-r',lw=2)
             ax.plot(self.pasta_trace1[0],y_o1_smooth,'--b',lw=2)
             
             ax.plot(self.pasta_trace2[0],y_o2,'-r',lw=2)
             ax.plot(self.pasta_trace2[0],y_o2_smooth,'--b',lw=2)
-            fig.savefig(self.prep_dir+'/trace_positions.pdf',dpi=settings['dpi'])
+            fig.savefig(direc+'/trace_positions.pdf',dpi=settings['dpi'])
             plt.close(fig)
     
     
@@ -559,6 +575,8 @@ class nameless(object):
             y_bp, x_bp = inds_bp
             
             corr_int[inds_bp] = interpolate.griddata((x_gp,y_gp),z_gp,(x_bp,y_bp),method=settings['interp_bp'],fill_value=0.)
+            
+            self.dq_s2[i][inds_bp] = 2
             
             data_corr[i] = corr_int
             
@@ -597,7 +615,9 @@ class nameless(object):
         med_data = np.nanmedian(self.data_cst,axis=0)
         
         grad_bg   = np.gradient(bg_mod,axis=1) # finding the position of the background jump for each row
-        grad_bg[:,10:-10] = 0. # setting the edge derivatives to 0
+
+        grad_bg[:,:10]  = 0. # setting the edge derivatives to 0
+        grad_bg[:,-10:] = 0.
         
         pos_jump = np.argmax(grad_bg,axis=1) 
         
@@ -636,7 +656,7 @@ class nameless(object):
     
     
     def cosmic_rays(self,settings):
-        
+        #TODO: also allow this to correct for NaNs in case we skip the badpixcorr step 
         # let's do an initial 1/f correction taking only the median of each frame
         med_data = np.nanmedian(self.data_cst,axis=0)
         
@@ -656,7 +676,8 @@ class nameless(object):
         
         data -= med_col[:,np.newaxis]
         
-        running_median = median_filter(data,(settings['CR_window'],1,1))
+        #running_median = median_filter(data,(settings['CR_window'],1,1)) now using vectorized_filter to handle NaNs
+        running_median = vectorized_filter(data,np.nanmedian,size=(settings['CR_window'],1,1))
         
         resids = data - running_median
         
@@ -667,6 +688,7 @@ class nameless(object):
         #TODO: could also save array that corresponds to the CR flags, and update DQs
         nsig = settings['nsig_CR']
         data[np.where(np.abs(resids)>nsig*stdev)] = running_median[np.where(np.abs(resids)>nsig*stdev)]
+        data[np.isnan(resids)]                    = running_median[np.isnan(resids)] 
 
         # now let's add back the 1/f and astrophysical signal
         
@@ -857,6 +879,344 @@ class nameless(object):
         
         #np.save(self.cst_dir+'/scaling_order2.npy',slope2)
         #np.save(self.cst_dir+'/1f_order2.npy',intercept2)
+ 
+    def badpixcorr_vec(self,data,dq_mask): #TODO: update this function so that it follows the old format
+        
+        data_clean = np.copy(data)
+        #data_corr = np.zeros(data.shape)
+        
+        #TO-DO: save outlier map (med_dq) for reference
+        
+        inds_gp    = np.where((dq_mask==0)) # indices of good pixels
+        y_gp, x_gp = inds_gp
+        
+        inds_bp    = np.where((dq_mask==1)) # indices of bad pixels
+        y_bp, x_bp = inds_bp
+        
+        z_gp       = data[:,:,y_gp,x_gp] # values of good pixels
+        
+        z_bp       = interpolate.griddata((x_gp,y_gp),z_gp.transpose(2,0,1),(x_bp,y_bp),method='linear',fill_value=0.)
+        
+        data_clean[:,:,y_bp,x_bp] = z_bp.transpose(1,2,0)
+            
+        #TODO: add option to set flags of corrected pixels back to 0, if we trust them
+        # would also require to look at how to fix the errors as well
+        
+        return data_clean
+    
+    def cosmic_rays_group(self,data,settings):
+        med_filt = median_filter(data,(settings['CR_window'],1,1,1))
+
+        scatter = (stats.iqr(data - med_filt,axis=0,rng=(16,84))/2)
+
+        nsig = settings['nsig_CR']
+
+        data_cr_corr = np.copy(data)
+
+        for i in range(data_cr_corr.shape[1]):
+            resids = data_cr_corr[:,i]-med_filt[:,i]
+            cr_inds = np.where(np.abs(resids)>nsig*scatter[i])
+            
+            data_cr_corr[cr_inds[0],i:,cr_inds[1],cr_inds[2]] -= resids[cr_inds[0],np.newaxis,cr_inds[1],cr_inds[2]]
+            
+        return data_cr_corr, scatter
+    
+    def comp_group0(self,data,error):
+        
+        groups = np.arange(1,data.shape[1]+1)[np.newaxis,:,np.newaxis,np.newaxis]
+        
+        error = error[np.newaxis]
+        
+        A = np.nansum(groups/(error**2.),axis=1) * np.nansum(groups*data/(error**2.),axis=1)
+        B = np.nansum(data/(error**2.),axis=1) * np.nansum(groups**2. / (error**2.), axis=1)
+
+        C = np.nansum(groups/(error**2.),axis=1)**2.
+        D = np.nansum(1/(error**2.),axis=1) * np.nansum(groups**2. / (error**2.), axis=1)
+        
+        group0 = (A - B) / (C - D)
+        
+        return group0
+
+    def group_oneoverf(self,settings,prep_settings,cst_settings,results):
+        #TODO: add option to consider a different median stack as a function of time (in case of tilt event)
+        
+        # in order, we need to: correct pixeldq pixels, correct cosmic rays, remove background, get traces, subtract group 0, do 1/f, readd background
+        
+        median_ints = np.arange(cst_settings['median_ints'][0],cst_settings['median_ints'][1])
+
+        # combining data from the datamodels into one array
+        for i in range(len(results)):
+            if i==0:
+                data = results[i].data
+                dq   = results[i].groupdq
+            else:
+                data = np.concatenate((data,results[i].data),axis=0)
+                dq   = np.concatenate((dq,results[i].groupdq),axis=0)     
+
+
+        pixeldq = results[0].pixeldq
+
+        dq_mask            = np.zeros(pixeldq.shape)
+        dq_mask[pixeldq>0] = 1
+        
+        #TODO: update dq values and don't correct ref pixel values
+        print('Correcting bad pixels at group level')
+        data        = self.badpixcorr_vec(data,dq_mask)
+        
+        # considering interpolated pixels as 'corrected'
+        np.savetxt(self.s1_red_dir+'/pixel_dq_mask.txt',dq_mask)
+        
+        '''
+        pixeldq[dq_mask==1] = 0
+        dq[:,:,dq_mask==1]  = 0
+        '''
+        print('Bad pixel correction done!')
+        
+        
+        print('Correcting cosmic rays at group level')
+        data,errors = self.cosmic_rays_group(data,cst_settings)
+        print('Cosmic ray correction done!')
+             
+        # and now let's do the group 0 subtraction to remove any constant contaminants
+        group0  = self.comp_group0(data,errors) 
+        mean_g0 = np.nanmedian(group0,axis=0)
+        
+        clean_g0 = group0 - mean_g0[np.newaxis]
+        clean_g0 = clean_g0 - np.nanmedian(clean_g0,axis=1)[:,np.newaxis]
+        
+        data = data - mean_g0[np.newaxis,np.newaxis] - clean_g0[:,np.newaxis] 
+        
+        # let's see if the cosmic ray step fixed the moving bar issue before we do the group0 thing, it did not fully fix it 
+        
+        #data_clean = data - np.median(group0,)
+
+        ap = cst_settings['ap_1f']
+        
+        #let's plot the rough white light curve based on the last group
+        wlc_range = prep_settings['wlc_pixs']
+        # considering only a tiny portion of the detector to compute a rough "white" light curve
+        cut_data = data[:,-1][:,wlc_range[1][0]:wlc_range[1][1],wlc_range[0][0]:wlc_range[0][1]]
+        
+        self.rough_wlc = np.nansum(cut_data,axis=(1,2))
+        self.rough_wlc/= np.nanmedian(self.rough_wlc)
+        
+        np.savetxt(self.s1_red_dir+'/rough_white_light_curve.txt',self.rough_wlc)
+        
+        if prep_settings['plotting']: 
+            fig, ax = plt.subplots(1,1,figsize=(8,6))
+            ax.errorbar(np.arange(len(self.rough_wlc)),self.rough_wlc,fmt='o',color='w',mec='k')
+            
+            ax.set_xlabel('Integration Number')
+            ax.set_ylabel('Normalized Counts')
+            
+            fig.savefig(self.s1_red_dir+'/stage_1_rough_wlc.pdf',dpi=prep_settings['dpi'])
+            plt.close(fig)
+            
+        # we also want to plot the median stack of the last group
+            
+        # and then we want to compute the trace position 
+        self.pwcpos = results[0].meta.instrument.pupil_position 
+        
+        self.get_wave_sol(prep_settings)
+        self.get_trace_pos(prep_settings,med_stack=np.nanmedian(data[:,-1],axis=0),stage='s1')
+        
+        x1, y1 = self.trace1
+        x2, y2 = self.trace2
+
+        # It would be possibly to vectorize this function to run on all groups at once, but would be memory intensive
+        # Let's run a loop over all groups
+        for g in range(data.shape[1]):
+            group_data = np.copy(data[:,g])
+    
+            # need to compute the errors ourselves, since they're not provided by the pipeline
+            gain = 1.6 # for NIRISS/SOSS, assumed to be constant over all pixels for this, would be good to switch to gain file instead
+            err = np.sqrt(group_data/gain)
+            #TODO: Try using the errors computed for the cosmic ray step
+
+            err[dq[:,g]!=0]    = np.inf # setting all errors of pixels with non zero dq flags to infinity
+            err[np.isnan(err)] = np.inf # setting error values that are nan or 0 to infinity
+            err[err==0]        = np.inf
+            
+            err2 = np.copy(err)
+            
+            # removing background for 1/f correction
+            substrip = np.shape(group_data)[-2]
+            bg_mod = np.load(self.ancil_dir+'/model_background'+str(substrip)+'.npy')
+            
+            grad_bg   = np.gradient(bg_mod,axis=1) # finding the position of the background jump for each row
+            #grad_bg[:,10:-10] = 0. # setting the edge derivatives to 0
+            grad_bg[:,:10]  = 0. # setting the edge derivatives to 0
+            grad_bg[:,-10:] = 0.
+            
+            pos_jump = np.argmax(grad_bg,axis=1) 
+            
+            inds1, inds2 = cst_settings['inds1_bg'], cst_settings['inds2_bg']
+            
+            xmin1,xmax1,ymin1,ymax1 = inds1[0][0],inds1[0][1],inds1[1][0],inds1[1][1]
+            xmin2,xmax2,ymin2,ymax2 = inds2[0][0],inds2[0][1],inds2[1][0],inds2[1][1]
+            
+            bg_scaling1 = np.quantile(np.nanmedian(group_data,axis=0)[ymin1:ymax1,xmin1:xmax1]/bg_mod[ymin1:ymax1,xmin1:xmax1],cst_settings['bg_quant'])
+            bg_scaling2 = np.quantile(np.nanmedian(group_data,axis=0)[ymin2:ymax2,xmin2:xmax2]/bg_mod[ymin2:ymax2,xmin2:xmax2],cst_settings['bg_quant'])
+            
+            scaled_bg = np.zeros(bg_mod.shape)
+            
+            for i in range(len(bg_mod)):
+                scaled_bg[i,:pos_jump[i]] = bg_mod[i,:pos_jump[i]] * bg_scaling1
+                scaled_bg[i,pos_jump[i]:] = bg_mod[i,pos_jump[i]:] * bg_scaling2
+                
+            
+            group_data -= scaled_bg[np.newaxis]
+            
+            med_stack = np.nanmedian(group_data[median_ints],axis=0)[np.newaxis]
+    
+            # setting error of pixels >ap from the order 1 center to infinity
+            for i in range(x1.size):
+                err[:,int(y1[i]+ap):,int(x1[i])] = np.inf
+                if not (y1[i]-ap)<0:
+                    err[:,:int(y1[i]-ap),int(x1[i])] = np.inf
+            
+
+            # computing the values of scaling and 1/f noise of the median stack that minimizes the chi2
+            ssx  = np.nansum(med_stack/(err**2.),axis=1)
+            ssx2 = np.nansum((med_stack/err)**2.,axis=1)
+            ssy  = np.nansum(group_data/(err**2.),axis=1)
+            ssxy = np.nansum(med_stack*group_data/(err**2.),axis=1)
+            ssw  = np.nansum(1/(err**2.),axis=1)
+            
+            ssxssw = ssx/ssw
+            ssyssw = ssy/ssw
+            
+            slope     = (ssxssw*ssy - ssxy) / (ssxssw*ssx - ssx2) # scaling   
+            intercept = ssyssw - slope*ssxssw # 1/f noise
+            
+            
+            # and we now repeat this for order 2! 
+            data_corr1 = group_data - intercept[:,np.newaxis] # data corrected for first round of 1/f 
+
+            mask1 = np.zeros(group_data.shape[1:])
+            mask2 = np.zeros(group_data.shape[1:])
+            
+            for i in range(x1.size):
+                mask1[int(y1[i]+ap):,int(x1[i])] = 1
+                if not (y1[i]-ap)<0:
+                    mask1[:int(y1[i]-ap),int(x1[i])] = 1
+                    
+            ind2 = 0
+            for i in range(x1.size):
+                if not np.any(x1[i]==x2):
+                    mask2[:,int(x1[i])] = 1
+                    mask2[:,int(x1[i])] = 1
+    
+                else:
+                    mask2[int(y2[ind2]+ap):,int(x2[ind2])] = 1
+                    mask2[:int(y2[ind2]-ap),int(x2[ind2])] = 1
+                    
+                    ind2+=1 
+                    
+                    
+            mask2[np.where((mask1+mask2) == 0)] = 1 
+            mask2[np.where(mask2==1)] = np.inf
+            
+            err2 *= (1 + mask2[np.newaxis])
+            
+            ssx_2  = np.nansum(med_stack/(err2**2.),axis=1)
+            ssx2_2 = np.nansum((med_stack/err2)**2.,axis=1)
+            ssy_2  = np.nansum(data_corr1/(err2**2.),axis=1)
+            ssxy_2 = np.nansum(med_stack*data_corr1/(err2**2.),axis=1)
+            ssw_2  = np.nansum(1/(err2**2.),axis=1)
+            
+            ssxssw_2 = ssx_2/ssw_2
+            ssyssw_2 = ssy_2/ssw_2
+            
+            slope2     = (ssxssw_2*ssy_2 - ssxy_2) / (ssxssw_2*ssx_2 - ssx2_2)
+            intercept2 = ssyssw_2 - slope2*ssxssw_2
+            
+            
+            if cst_settings['plotting']:
+                fig,ax = plt.subplots(2,2,figsize=(12,8))
+                
+                ax[0,0].imshow(slope,aspect='auto',vmin=0.998,vmax=1.002)
+                ax[0,1].imshow(slope2,aspect='auto',vmin=0.998,vmax=1.002)
+                
+                ax[1,0].imshow(intercept,aspect='auto',vmin=-0.5,vmax=0.5)
+                ax[1,1].imshow(intercept2,aspect='auto',vmin=-0.5,vmax=0.5)
+                
+                for i in range(2):
+                    ax[0,i].set_xlabel('Column Number')
+                    ax[1,i].set_xlabel('Column Number')
+                    
+                    ax[0,i].set_ylabel('Integration Number')
+                    ax[1,i].set_ylabel('Integration Number')
+                
+                fig.savefig(self.s1_red_dir+'/scaling_and_1overf_noise_group'+str(g+1)+'.pdf',dpi=cst_settings['dpi'])
+                plt.close(fig)
+            
+            
+            intercept2[np.where(np.isnan(intercept2))] = 0.
+            mask2[np.where(mask2 == np.inf)] = 1.
+            
+            resid_frames = group_data - (med_stack * slope[:,np.newaxis])        
+    
+            # multiply resid_frames by a mask of the trace: with nans in it
+            resid_corrs  = resid_frames - intercept[:,np.newaxis] - intercept2[:,np.newaxis] * np.abs(mask2[np.newaxis]-1.)
+            
+            frames_corr  = resid_corrs + (med_stack * slope[:,np.newaxis])
+            
+            #data_corr   = np.copy(data[:,g])
+            
+            data[:,g]   -= (intercept[:,np.newaxis] + intercept2[:,np.newaxis] * np.abs(mask2[np.newaxis]-1.))
+                        
+            #data[:,g] = data_corr
+        
+        
+        # once we're done with the loop, we need to update the data arrays in the results files
+        ind = 0
+        for i in range(len(results)):
+            results[i].data    = data[ind:ind+len(results[i].data)]
+            results[i].groupdq = dq[ind:ind+len(results[i].data)]
+            results[i].pixeldq = pixeldq
+            
+            ind+=len(results[i].data)
+            
+        return results
+        
+        
+            #if settings['plotting']:
+            #    fig,axes = plt.subplots(5,2,figsize=(12,16),sharex=True)
+            
+            #    int_no = [int(len(data)/3),int(2*len(data)/3)]
+                
+            #    im0 = axes[0,0].imshow(data[int_no[0]],aspect='auto',vmin=0,vmax=10)
+            #    im0 = axes[0,1].imshow(data[int_no[1]],aspect='auto',vmin=0,vmax=10)
+            #    clb = plt.colorbar(im0,ax=axes[0])
+            #    clb.set_label('Rate/Int',fontsize=8)
+            #    axes[0,0].set_title('1st Integration')
+            #    axes[0,1].set_title('Last Integration')
+                
+            #    im1 = axes[1,0].imshow(med_stack[0],aspect='auto',vmin=0,vmax=10)
+            #    im1 = axes[1,1].imshow(med_stack[0],aspect='auto',vmin=0,vmax=10)
+            #    clb = plt.colorbar(im1,ax=axes[1])
+            #    clb.set_label('Median Integration',fontsize=8)
+                
+            #    im2 = axes[2,0].imshow(resid_frames[int_no[0]],aspect='auto',vmin=-1,vmax=1)
+            #    im2 = axes[2,1].imshow(resid_frames[int_no[1]],aspect='auto',vmin=-1,vmax=1)
+            #    clb = plt.colorbar(im2,ax=axes[2])
+            #    clb.set_label('Integration - Median',fontsize=8)
+            
+            #    im3 = axes[3,0].imshow(resid_corrs[int_no[0]],aspect='auto',vmin=-1,vmax=1)
+            #    im3 = axes[3,1].imshow(resid_corrs[int_no[1]],aspect='auto',vmin=-1,vmax=1)
+            #    clb = plt.colorbar(im3,ax=axes[3])
+            #    clb.set_label('C-by-C Subtraction',fontsize=8)
+                
+            #    im4 = axes[4,0].imshow(frames_corr[int_no[0]],aspect='auto',vmin=0,vmax=10)
+            #    im4 = axes[4,1].imshow(frames_corr[int_no[1]],aspect='auto',vmin=0,vmax=10)
+            #    clb = plt.colorbar(im4,ax=axes[4])
+            #    clb.set_label('Median + C-by-C Corrected',fontsize=8)
+                
+            #    fig.savefig(self.cst_dir+'/1overf_noise_correction.pdf',dpi=settings['dpi'])
+            #    print('Produced and saved figure')
+            #    plt.close()
+
         
 
     
