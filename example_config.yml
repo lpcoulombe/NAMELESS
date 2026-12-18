@@ -8,7 +8,7 @@ observations:
     
     
 stages: 
-    run_s1:   true   # Stage 1 steps of the jwst pipeline 
+    run_s1:   true   # Stage 1 steps of the jwst pipeline
     run_s2:   true   # Stage 2 steps of the jwst pipeline
     run_prep: true   # Preparatory steps before custom corrections
     run_cst:  true   # Custom NAMELESS corrections
@@ -16,16 +16,18 @@ stages:
     
 
 s1_settings:
-    save_gs:   false  # Save output after group scale step 
+    group_oneoverf: true # run 1/f correction at the group level
+
+    save_gs:   false  # Save output after group scale step
     save_dq:   false  # Save output after data quality step 
     save_sat:  false  # Save output after saturation step 
     save_sb:   false  # Save output after superbias step 
-    save_rp:   false  # Save output after pixel correction step 
-    save_lin:  false  # Save output after linearity step 
+    save_rp:   false  # Save output after pixel correction step
+    save_lin:  false  # Save output after linearity step
     save_dc:   false  # Save output after dark current step 
     save_jd:   false  # Save output after jump detection step 
-    save_rf:   true   # Save output after ramp fitting step 
-    save_gain: false  # Save output after gain scaling step 
+    save_rf:   true   # Save output after ramp fitting step
+    save_gain: false  # Save output after gain scaling step
 
     skip_dc:   true   # Skip dark current step 
     skip_jd:   false  # Skip jump detection step  
@@ -58,7 +60,7 @@ cst_settings:
     badpixcorr:  true # bad pixel flagging and correction
     bg_corr:     true # background subtraction
     cosmic_rays: true # cosmic ray flagging and correction
-    oneoverf:    true # 1/f correction
+    oneoverf:    false # 1/f correction
     
     # the intermediate steps to be saved
     badpixcorr_save:  false
